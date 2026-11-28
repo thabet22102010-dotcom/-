@@ -1,0 +1,12 @@
+{
+  "projectId": "linen-setup-rdrm3",
+  "appId": "1:475300140150:web:9a5b29b867baeab87bfb57",
+  "apiKey": "AIzaSyBueF0GKC7PltMK5qNufBzBFaXUUSKYOuo",
+  "authDomain": "linen-setup-rdrm3.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-remix-afea35ed-a7bd-4de7-a0d6-8300287bfe7e",
+  "storageBucket": "linen-setup-rdrm3.firebasestorage.app",
+  "messagingSenderId": "475300140150",
+  "measurementId": "",
+  "oAuthClientId": "475300140150-ah7d9grg1nhlvvg56ljo3iuprtkj9ral.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
+}

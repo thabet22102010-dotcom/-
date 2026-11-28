@@ -1,0 +1,10 @@
+{
+  "name": "Remix مجلس — دردشة السيرفرات العربية",
+  "description": "تطبيق دردشة عربي فوري يشبه ديسكورد مع سيرفرات، قنوات نصية، روابط دعوة، ومصادقة Google عبر Firebase.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
