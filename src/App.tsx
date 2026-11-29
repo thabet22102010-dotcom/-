@@ -7,71 +7,114 @@ import {
   onSnapshot,
   orderBy,
   query,
+  where,
   type Timestamp,
 } from 'firebase/firestore';
 import {
+  Bell,
+  BellOff,
   Crown,
   Hash,
+  HeadphoneOff,
   Headphones,
   Link2,
   LogOut,
   Menu,
+  MessageSquare,
   MessageSquarePlus,
   Mic,
   MicOff,
+  Monitor,
+  MonitorOff,
   Moon,
   PhoneOff,
   Plus,
+  RotateCcw,
   SendHorizontal,
   ShieldAlert,
+  ShieldBan,
   Sun,
   Trash2,
   UserMinus,
   UserPlus,
   Users,
+  Video,
+  VideoOff,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './lib/firebase';
 import {
+  acceptFriendRequest,
+  banMember,
   createChannel,
   createNewInvite,
   createServer,
+  declineOrCancelFriendRequest,
   deleteChannel,
+  deleteDirectMessage,
   deleteMessage,
+  deleteNotification,
   deleteServer,
+  ensureDirectMessageThread,
+  inviteFriendToServer,
   joinServerByInvite,
-  kickMember,
   leaveServer,
   lookupInvite,
+  markAllNotificationsRead,
+  markNotificationRead,
+  markTargetRead,
+  rejoinKickedServer,
+  removeFriend,
   removeStaleMembership,
+  saveNotificationSettings,
+  sendDirectMessage,
+  sendFriendRequest,
   sendMessage,
+  setMemberModeration,
+  softKickMember,
   syncUserProfile,
+  unbanMember,
 } from './lib/chatService';
 import {
+  DEFAULT_NOTIFICATION_SETTINGS,
   VALIDATION_LIMITS,
   type ChannelType,
   type ChatMessage,
   type ChatServer,
+  type DirectMessage,
+  type DirectMessageThread,
+  type FriendRequest,
+  type NotificationSettings,
+  type ReadState,
+  type ServerBan,
   type ServerInvite,
   type ServerMember,
   type TextChannel,
+  type UserFriend,
   type UserMembership,
+  type UserNotification,
   type VoiceParticipant,
 } from './types/chat';
 import { useVoiceChannel } from './hooks/useVoiceChannel';
 import { AuthScreen } from './components/AuthScreen';
 import { Avatar } from './components/Avatar';
+import { DirectMessagePane, FriendsSidebar } from './components/FriendsView';
 import {
+  BannedMembersModal,
   ConfirmActionModal,
   CreateChannelModal,
   CreateServerModal,
+  InviteFriendToServerModal,
   InviteFriendsModal,
   JoinInviteModal,
+  RemoveMemberChoiceModal,
 } from './components/Modals';
+import { NotificationsPanel } from './components/NotificationsPanel';
 import { OfflineBanner } from './components/OfflineBanner';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { VoiceStage } from './components/VoiceStage';
 
 function formatMessageTime(ts: Timestamp | null): string {
   if (!ts) return 'الآن';
@@ -126,20 +169,42 @@ export default function App() {
     return params.get('invite');
   });
 
-  // Navigation & data state
+  // View mode ('servers' | 'friends')
+  const [viewMode, setViewMode] = useState<'servers' | 'friends'>('servers');
+
+  // Servers & channels state
   const [memberships, setMemberships] = useState<UserMembership[]>([]);
   const [membershipsLoaded, setMembershipsLoaded] = useState(false);
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
   const [activeServer, setActiveServer] = useState<ChatServer | null>(null);
-  const [channels, setChannels] = useState<TextChannel[]>([]);
+  const [channelsByServer, setChannelsByServer] = useState<Record<string, TextChannel[]>>({});
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [members, setMembers] = useState<ServerMember[]>([]);
+  const [bans, setBans] = useState<ServerBan[]>([]);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [messagesLoading, setMessagesLoading] = useState(false);
+
+  // Friends & DMs state
+  const [friends, setFriends] = useState<UserFriend[]>([]);
+  const [incomingRequests, setIncomingRequests] = useState<FriendRequest[]>([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<FriendRequest[]>([]);
+  const [dmThreads, setDmThreads] = useState<Record<string, DirectMessageThread>>({});
+  const [selectedFriendUid, setSelectedFriendUid] = useState<string | null>(null);
+  const [dmMessages, setDmMessages] = useState<DirectMessage[]>([]);
+  const [dmLoading, setDmLoading] = useState(false);
+
+  // Notifications, settings, & read states
+  const [notifications, setNotifications] = useState<UserNotification[]>([]);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(
+    DEFAULT_NOTIFICATION_SETTINGS
+  );
+  const [readStates, setReadStates] = useState<Record<string, ReadState>>({});
+  const [showNotificationsModal, setShowNotificationsModal] = useState(false);
 
   // Composer state
   const [messageInput, setMessageInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [rejoining, setRejoining] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
   // Responsive drawer & panel state
@@ -153,6 +218,9 @@ export default function App() {
   const [createChannelDefaultType, setCreateChannelDefaultType] = useState<ChannelType>('text');
   const [showInviteModal, setShowInviteModal] = useState(false);
   const [showJoinModal, setShowJoinModal] = useState(false);
+  const [showBannedModal, setShowBannedModal] = useState(false);
+  const [inviteFriendTarget, setInviteFriendTarget] = useState<UserFriend | null>(null);
+  const [removeMemberTarget, setRemoveMemberTarget] = useState<ServerMember | null>(null);
   const [confirmState, setConfirmState] = useState<{
     title: string;
     description: string;
@@ -166,6 +234,35 @@ export default function App() {
   >({});
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const prevChannelCountsRef = useRef<Record<string, number>>({});
+  const initializedNotifsRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+
+  const viewModeRef = useRef(viewMode);
+  const selectedServerIdRef = useRef(selectedServerId);
+  const selectedChannelIdRef = useRef(selectedChannelId);
+  const selectedFriendUidRef = useRef(selectedFriendUid);
+  const notificationSettingsRef = useRef(notificationSettings);
+
+  useEffect(() => {
+    viewModeRef.current = viewMode;
+  }, [viewMode]);
+
+  useEffect(() => {
+    selectedServerIdRef.current = selectedServerId;
+  }, [selectedServerId]);
+
+  useEffect(() => {
+    selectedChannelIdRef.current = selectedChannelId;
+  }, [selectedChannelId]);
+
+  useEffect(() => {
+    selectedFriendUidRef.current = selectedFriendUid;
+  }, [selectedFriendUid]);
+
+  useEffect(() => {
+    notificationSettingsRef.current = notificationSettings;
+  }, [notificationSettings]);
 
   const voice = useVoiceChannel(user);
 
@@ -173,7 +270,25 @@ export default function App() {
     setToastMsg(msg);
     setTimeout(() => {
       setToastMsg((prev) => (prev === msg ? null : prev));
-    }, 3200);
+    }, 3400);
+  }, []);
+
+  const triggerBrowserNotification = useCallback((title: string, body: string) => {
+    if (
+      typeof Notification === 'undefined' ||
+      Notification.permission !== 'granted' ||
+      !notificationSettingsRef.current.enableBrowserNotifications
+    ) {
+      return;
+    }
+    try {
+      new Notification(title, {
+        body,
+        icon: '/pwa-192x192.png',
+      });
+    } catch {
+      // Ignore browser notification errors in restricted iframes
+    }
   }, []);
 
   useEffect(() => {
@@ -195,10 +310,22 @@ export default function App() {
         setMembershipsLoaded(false);
         setSelectedServerId(null);
         setActiveServer(null);
-        setChannels([]);
+        setChannelsByServer({});
         setSelectedChannelId(null);
         setMembers([]);
+        setBans([]);
         setMessages([]);
+        setFriends([]);
+        setIncomingRequests([]);
+        setOutgoingRequests([]);
+        setDmThreads({});
+        setSelectedFriendUid(null);
+        setDmMessages([]);
+        setNotifications([]);
+        setReadStates({});
+        initializedNotifsRef.current = false;
+        seenNotifIdsRef.current.clear();
+        prevChannelCountsRef.current = {};
       }
     });
     return () => unsub();
@@ -228,7 +355,8 @@ export default function App() {
           if (prev && list.some((m) => m.serverId === prev)) {
             return prev;
           }
-          return list.length > 0 ? list[0].serverId : null;
+          const firstActive = list.find((m) => !m.kicked);
+          return firstActive ? firstActive.serverId : list[0]?.serverId ?? null;
         });
       },
       (error) => {
@@ -239,65 +367,214 @@ export default function App() {
     return () => unsub();
   }, [authReady, user]);
 
+  // Listen to user's notification settings
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const settingsRef = doc(db, 'users', user.uid, 'settings', 'notifications');
+    const unsub = onSnapshot(
+      settingsRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as Partial<NotificationSettings>;
+          setNotificationSettings({
+            ...DEFAULT_NOTIFICATION_SETTINGS,
+            ...data,
+            mutedServerIds: data.mutedServerIds || [],
+            mutedChannelIds: data.mutedChannelIds || [],
+            mutedDmIds: data.mutedDmIds || [],
+          });
+        } else {
+          setNotificationSettings(DEFAULT_NOTIFICATION_SETTINGS);
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [authReady, user]);
+
+  // Listen to user's readStates
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const unsub = onSnapshot(
+      collection(db, 'users', user.uid, 'readStates'),
+      (snapshot) => {
+        const next: Record<string, ReadState> = {};
+        snapshot.docs.forEach((d) => {
+          const rs = d.data() as ReadState;
+          next[rs.targetId] = rs;
+        });
+        setReadStates(next);
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [authReady, user]);
+
+  // Listen to user's notifications in real time
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const q = query(
+      collection(db, 'users', user.uid, 'notifications'),
+      orderBy('createdAt', 'desc'),
+      limit(50)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs.map((d) => d.data() as UserNotification);
+        setNotifications(list);
+
+        if (!initializedNotifsRef.current) {
+          list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+          initializedNotifsRef.current = true;
+          return;
+        }
+
+        snapshot.docChanges().forEach((change) => {
+          if (change.type !== 'added') return;
+          const n = change.doc.data() as UserNotification;
+          if (seenNotifIdsRef.current.has(n.id)) return;
+          seenNotifIdsRef.current.add(n.id);
+          if (n.read) return;
+
+          const curSettings = notificationSettingsRef.current;
+          if (n.type === 'friend_request' && !curSettings.enableFriendRequests) return;
+          if (n.type === 'server_invite' && !curSettings.enableServerInvites) return;
+          if (n.type === 'dm_message') {
+            if (!curSettings.enableDirectMessages) return;
+            if (n.dmId && curSettings.mutedDmIds.includes(n.dmId)) return;
+            if (viewModeRef.current === 'friends' && selectedFriendUidRef.current === n.fromUid) return;
+          }
+
+          notify(`${n.title}: ${n.body}`);
+          triggerBrowserNotification(n.title, n.body);
+        });
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${user.uid}/notifications`);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user, notify, triggerBrowserNotification]);
+
+  // Listen to channels of ALL non-kicked joined servers (for instant unread counts & alerts)
+  const activeMembershipsKey = useMemo(
+    () =>
+      memberships
+        .filter((m) => !m.kicked)
+        .map((m) => m.serverId)
+        .sort()
+        .join(','),
+    [memberships]
+  );
+
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const activeList = memberships.filter((m) => !m.kicked);
+    if (activeList.length === 0) {
+      setChannelsByServer({});
+      return;
+    }
+
+    const unsubs = activeList.map((m) => {
+      const q = query(
+        collection(db, 'servers', m.serverId, 'channels'),
+        orderBy('createdAt', 'asc')
+      );
+      return onSnapshot(
+        q,
+        (snapshot) => {
+          const list = snapshot.docs.map((d) => d.data() as TextChannel);
+          setChannelsByServer((prev) => ({
+            ...prev,
+            [m.serverId]: list,
+          }));
+
+          // Trigger real-time notification on newly arrived server channel messages
+          list.forEach((ch) => {
+            if (ch.type === 'voice') return;
+            const count = ch.messageCount || 0;
+            const prevCount = prevChannelCountsRef.current[ch.id];
+            prevChannelCountsRef.current[ch.id] = count;
+
+            if (prevCount === undefined || count <= prevCount) return;
+            if (!ch.lastMessageSenderId || ch.lastMessageSenderId === user.uid) return;
+
+            const isFocused =
+              viewModeRef.current === 'servers' &&
+              selectedServerIdRef.current === ch.serverId &&
+              selectedChannelIdRef.current === ch.id;
+            if (isFocused) return;
+
+            const curSettings = notificationSettingsRef.current;
+            if (!curSettings.enableServerMessages) return;
+            if (curSettings.mutedServerIds.includes(ch.serverId)) return;
+            if (curSettings.mutedChannelIds.includes(ch.id)) return;
+
+            const title = `${m.serverName} · #${ch.name}`;
+            const body = `${ch.lastMessageSenderName || 'عضو'}: ${ch.lastMessageText || 'رسالة جديدة'}`;
+            notify(`${title} — ${body}`);
+            triggerBrowserNotification(title, body);
+          });
+        },
+        () => {
+          // Gracefully ignore if membership was revoked concurrently
+        }
+      );
+    });
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, user, activeMembershipsKey, notify, triggerBrowserNotification]);
+
+  const selectedMembership = useMemo(
+    () => memberships.find((m) => m.serverId === selectedServerId) || null,
+    [memberships, selectedServerId]
+  );
+
+  const isSelectedServerActive = Boolean(
+    selectedServerId && selectedMembership && !selectedMembership.kicked
+  );
+
+  // Sync selectedChannelId with channels of selectedServerId
+  const channels = useMemo(
+    () => (isSelectedServerActive && selectedServerId ? channelsByServer[selectedServerId] || [] : []),
+    [channelsByServer, isSelectedServerActive, selectedServerId]
+  );
+
+  useEffect(() => {
+    const textOnly = channels.filter((c) => c.type !== 'voice');
+    setSelectedChannelId((prev) => {
+      if (prev && textOnly.some((c) => c.id === prev)) return prev;
+      return textOnly.length > 0 ? textOnly[0].id : null;
+    });
+  }, [channels]);
+
   // Listen to active server document
   useEffect(() => {
-    if (!authReady || !user || !selectedServerId) {
+    if (!authReady || !user || !isSelectedServerActive || !selectedServerId) {
       setActiveServer(null);
       return;
     }
 
-    const path = `servers/${selectedServerId}`;
     const unsub = onSnapshot(
       doc(db, 'servers', selectedServerId),
       (snap) => {
         if (!snap.exists()) {
           setActiveServer(null);
-          // Clean up stale membership if owner deleted server
           removeStaleMembership({ serverId: selectedServerId, uid: user.uid }).catch(() => {});
           return;
         }
         setActiveServer(snap.data() as ChatServer);
       },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
+      () => {
+        setActiveServer(null);
       }
     );
 
     return () => unsub();
-  }, [authReady, user, selectedServerId]);
-
-  // Listen to channels of active server
-  useEffect(() => {
-    if (!authReady || !user || !selectedServerId) {
-      setChannels([]);
-      setSelectedChannelId(null);
-      return;
-    }
-
-    const path = `servers/${selectedServerId}/channels`;
-    const q = query(
-      collection(db, 'servers', selectedServerId, 'channels'),
-      orderBy('createdAt', 'asc')
-    );
-
-    const unsub = onSnapshot(
-      q,
-      (snapshot) => {
-        const list = snapshot.docs.map((d) => d.data() as TextChannel);
-        setChannels(list);
-        const textOnly = list.filter((c) => c.type !== 'voice');
-        setSelectedChannelId((prev) => {
-          if (prev && textOnly.some((c) => c.id === prev)) return prev;
-          return textOnly.length > 0 ? textOnly[0].id : null;
-        });
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
-      }
-    );
-
-    return () => unsub();
-  }, [authReady, user, selectedServerId]);
+  }, [authReady, user, isSelectedServerActive, selectedServerId]);
 
   const textChannels = useMemo(
     () => channels.filter((c) => c.type !== 'voice'),
@@ -311,13 +588,12 @@ export default function App() {
 
   // Listen to active voice participants for every voice channel in the selected server
   useEffect(() => {
-    if (!authReady || !user || !selectedServerId || voiceChannels.length === 0) {
+    if (!authReady || !user || !isSelectedServerActive || !selectedServerId || voiceChannels.length === 0) {
       setVoiceParticipantsByChannel({});
       return;
     }
 
     const unsubs = voiceChannels.map((vc) => {
-      const path = `servers/${selectedServerId}/channels/${vc.id}/voiceParticipants`;
       const q = query(
         collection(db, 'servers', selectedServerId, 'channels', vc.id, 'voiceParticipants'),
         orderBy('joinedAt', 'asc')
@@ -331,25 +607,22 @@ export default function App() {
             [vc.id]: list,
           }));
         },
-        (error) => {
-          handleFirestoreError(error, OperationType.LIST, path);
-        }
+        () => {}
       );
     });
 
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, user, selectedServerId, voiceChannels]);
+  }, [authReady, user, isSelectedServerActive, selectedServerId, voiceChannels]);
 
   // Listen to members of active server
   useEffect(() => {
-    if (!authReady || !user || !selectedServerId) {
+    if (!authReady || !user || !isSelectedServerActive || !selectedServerId) {
       setMembers([]);
       return;
     }
 
-    const path = `servers/${selectedServerId}/members`;
     const q = query(
       collection(db, 'servers', selectedServerId, 'members'),
       orderBy('joinedAt', 'asc')
@@ -360,24 +633,45 @@ export default function App() {
       (snapshot) => {
         setMembers(snapshot.docs.map((d) => d.data() as ServerMember));
       },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, path);
+      () => {
+        setMembers([]);
       }
     );
 
     return () => unsub();
-  }, [authReady, user, selectedServerId]);
+  }, [authReady, user, isSelectedServerActive, selectedServerId]);
+
+  const isServerOwner = Boolean(user && activeServer && activeServer.ownerId === user.uid);
+
+  // Listen to bans if server owner
+  useEffect(() => {
+    if (!authReady || !user || !isSelectedServerActive || !selectedServerId || !isServerOwner) {
+      setBans([]);
+      return;
+    }
+    const q = query(
+      collection(db, 'servers', selectedServerId, 'bans'),
+      orderBy('createdAt', 'desc')
+    );
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        setBans(snapshot.docs.map((d) => d.data() as ServerBan));
+      },
+      () => setBans([])
+    );
+    return () => unsub();
+  }, [authReady, user, isSelectedServerActive, selectedServerId, isServerOwner]);
 
   // Listen to real-time messages of active channel
   useEffect(() => {
-    if (!authReady || !user || !selectedServerId || !selectedChannelId) {
+    if (!authReady || !user || !isSelectedServerActive || !selectedServerId || !selectedChannelId) {
       setMessages([]);
       setMessagesLoading(false);
       return;
     }
 
     setMessagesLoading(true);
-    const path = `servers/${selectedServerId}/channels/${selectedChannelId}/messages`;
     const q = query(
       collection(db, 'servers', selectedServerId, 'channels', selectedChannelId, 'messages'),
       orderBy('createdAt', 'asc'),
@@ -390,29 +684,205 @@ export default function App() {
         setMessages(snapshot.docs.map((d) => d.data() as ChatMessage));
         setMessagesLoading(false);
       },
-      (error) => {
+      () => {
         setMessagesLoading(false);
-        handleFirestoreError(error, OperationType.LIST, path);
       }
     );
 
     return () => unsub();
-  }, [authReady, user, selectedServerId, selectedChannelId]);
+  }, [authReady, user, isSelectedServerActive, selectedServerId, selectedChannelId]);
+
+  // Friends listener
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const q = query(collection(db, 'users', user.uid, 'friends'), orderBy('createdAt', 'asc'));
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        setFriends(snapshot.docs.map((d) => d.data() as UserFriend));
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, `users/${user.uid}/friends`);
+      }
+    );
+    return () => unsub();
+  }, [authReady, user]);
+
+  // Friend requests listeners (incoming + outgoing)
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const inQ = query(collection(db, 'friendRequests'), where('toUid', '==', user.uid));
+    const outQ = query(collection(db, 'friendRequests'), where('fromUid', '==', user.uid));
+
+    const unsubIn = onSnapshot(
+      inQ,
+      (snap) => setIncomingRequests(snap.docs.map((d) => d.data() as FriendRequest)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests')
+    );
+    const unsubOut = onSnapshot(
+      outQ,
+      (snap) => setOutgoingRequests(snap.docs.map((d) => d.data() as FriendRequest)),
+      (err) => handleFirestoreError(err, OperationType.LIST, 'friendRequests')
+    );
+
+    return () => {
+      unsubIn();
+      unsubOut();
+    };
+  }, [authReady, user]);
+
+  // DM threads listener
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const q = query(
+      collection(db, 'directMessages'),
+      where('participants', 'array-contains', user.uid)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const next: Record<string, DirectMessageThread> = {};
+        snap.docs.forEach((d) => {
+          const thread = d.data() as DirectMessageThread;
+          next[thread.id] = thread;
+        });
+        setDmThreads(next);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'directMessages')
+    );
+    return () => unsub();
+  }, [authReady, user]);
+
+  const selectedFriend = useMemo(
+    () => friends.find((f) => f.uid === selectedFriendUid) || null,
+    [friends, selectedFriendUid]
+  );
+
+  // Listen to active DM messages
+  useEffect(() => {
+    if (!authReady || !user || viewMode !== 'friends' || !selectedFriend) {
+      setDmMessages([]);
+      setDmLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setDmLoading(true);
+    ensureDirectMessageThread({ uid: user.uid, friendUid: selectedFriend.uid }).catch(() => {});
+
+    const q = query(
+      collection(db, 'directMessages', selectedFriend.dmId, 'messages'),
+      orderBy('createdAt', 'asc'),
+      limit(150)
+    );
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        if (cancelled) return;
+        setDmMessages(snap.docs.map((d) => d.data() as DirectMessage));
+        setDmLoading(false);
+      },
+      () => {
+        if (!cancelled) setDmLoading(false);
+      }
+    );
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [authReady, user, viewMode, selectedFriend]);
+
+  // Auto-mark active channel as read when viewing it
+  const activeChannel = useMemo(
+    () => channels.find((c) => c.id === selectedChannelId) || null,
+    [channels, selectedChannelId]
+  );
+
+  useEffect(() => {
+    if (!user || viewMode !== 'servers' || !activeChannel || activeChannel.type === 'voice') return;
+    const total = activeChannel.messageCount || 0;
+    const currentRead = readStates[activeChannel.id]?.lastReadCount ?? -1;
+    if (total > currentRead) {
+      markTargetRead({ uid: user.uid, targetId: activeChannel.id, lastReadCount: total }).catch(
+        () => {}
+      );
+    }
+  }, [user, viewMode, activeChannel, readStates]);
+
+  // Auto-mark active DM as read when viewing it
+  useEffect(() => {
+    if (!user || viewMode !== 'friends' || !selectedFriend) return;
+    const thread = dmThreads[selectedFriend.dmId];
+    if (!thread) return;
+    const total = thread.messageCount || 0;
+    const currentRead = readStates[selectedFriend.dmId]?.lastReadCount ?? -1;
+    if (total > currentRead) {
+      markTargetRead({ uid: user.uid, targetId: selectedFriend.dmId, lastReadCount: total }).catch(
+        () => {}
+      );
+    }
+  }, [user, viewMode, selectedFriend, dmThreads, readStates]);
 
   // Auto-scroll to latest message
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, selectedChannelId]);
 
-  const activeChannel = useMemo(
-    () => channels.find((c) => c.id === selectedChannelId) || null,
-    [channels, selectedChannelId]
-  );
+  // Compute unread counts per channel, per server, and for DMs/notifications
+  const channelUnreadMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    Object.values(channelsByServer).forEach((list) => {
+      list.forEach((ch) => {
+        if (ch.type === 'voice') return;
+        if (viewMode === 'servers' && ch.id === selectedChannelId) {
+          map[ch.id] = 0;
+          return;
+        }
+        const total = ch.messageCount || 0;
+        const read = readStates[ch.id]?.lastReadCount ?? 0;
+        map[ch.id] = Math.max(0, total - read);
+      });
+    });
+    return map;
+  }, [channelsByServer, readStates, viewMode, selectedChannelId]);
 
-  const isServerOwner = Boolean(user && activeServer && activeServer.ownerId === user.uid);
+  const serverUnreadMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    Object.entries(channelsByServer).forEach(([srvId, list]) => {
+      map[srvId] = list.reduce((sum, ch) => sum + (channelUnreadMap[ch.id] || 0), 0);
+    });
+    return map;
+  }, [channelsByServer, channelUnreadMap]);
+
+  const totalDmUnread = useMemo(() => {
+    return friends.reduce((sum, f) => {
+      if (viewMode === 'friends' && selectedFriendUid === f.uid) return sum;
+      const total = dmThreads[f.dmId]?.messageCount || 0;
+      const read = readStates[f.dmId]?.lastReadCount ?? 0;
+      return sum + Math.max(0, total - read);
+    }, 0);
+  }, [friends, dmThreads, readStates, viewMode, selectedFriendUid]);
+
+  const friendsBadgeCount = incomingRequests.length + totalDmUnread;
+  const unreadNotifCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
 
   const ownerMembers = useMemo(() => members.filter((m) => m.role === 'owner'), [members]);
   const regularMembers = useMemo(() => members.filter((m) => m.role !== 'owner'), [members]);
+
+  // Map uid -> voiceChannelId for members currently in voice in this server
+  const memberVoiceChannelMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    Object.entries(voiceParticipantsByChannel).forEach(([vcId, list]) => {
+      list.forEach((p) => {
+        map[p.uid] = vcId;
+      });
+    });
+    return map;
+  }, [voiceParticipantsByChannel]);
 
   // Handlers
   const handleSignIn = async () => {
@@ -441,6 +911,7 @@ export default function App() {
   const handleCreateServer = async (name: string, color: string) => {
     if (!user) return;
     const { serverId, channelId } = await createServer({ name, iconColor: color, user });
+    setViewMode('servers');
     setSelectedServerId(serverId);
     setSelectedChannelId(channelId);
     setMobileNavOpen(false);
@@ -470,6 +941,7 @@ export default function App() {
   const handleJoinInvite = async (invite: ServerInvite) => {
     if (!user) return;
     const serverId = await joinServerByInvite({ invite, user });
+    setViewMode('servers');
     setSelectedServerId(serverId);
     setPendingInviteCode(null);
     if (window.location.search.includes('invite=')) {
@@ -477,6 +949,21 @@ export default function App() {
     }
     setMobileNavOpen(false);
     notify(`انضممت إلى سيرفر "${invite.serverName}"`);
+  };
+
+  const handleRejoinKicked = async (membership: UserMembership) => {
+    if (!user || rejoining) return;
+    setRejoining(true);
+    try {
+      await rejoinKickedServer({ membership, user });
+      setViewMode('servers');
+      setSelectedServerId(membership.serverId);
+      notify(`تمت إعادة دخولك إلى سيرفر "${membership.serverName}"`);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'تعذّر إعادة الدخول إلى السيرفر');
+    } finally {
+      setRejoining(false);
+    }
   };
 
   const handleSendMessage = async (e?: React.FormEvent) => {
@@ -503,6 +990,24 @@ export default function App() {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       handleSendMessage();
+    }
+  };
+
+  const handleRequestBrowserPermission = async () => {
+    if (!user) return;
+    if (typeof Notification === 'undefined') {
+      notify('المتصفح لا يدعم إشعارات سطح المكتب.');
+      return;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm === 'granted') {
+      await saveNotificationSettings({
+        uid: user.uid,
+        settings: { ...notificationSettings, enableBrowserNotifications: true },
+      });
+      notify('تم تفعيل تنبيهات المتصفح بنجاح');
+    } else {
+      notify('لم يتم منح إذن تنبيهات المتصفح.');
     }
   };
 
@@ -536,7 +1041,10 @@ export default function App() {
   }
 
   const renderMemberRow = (member: ServerMember) => {
-    const canKick = isServerOwner && member.uid !== user.uid && member.role !== 'owner';
+    const canModerate = isServerOwner && member.uid !== user.uid && member.role !== 'owner';
+    const isMutedByOwner = Boolean(member.serverMuted);
+    const isDeafenedByOwner = Boolean(member.serverDeafened);
+
     return (
       <div
         key={member.uid}
@@ -552,37 +1060,110 @@ export default function App() {
               {member.role === 'owner' && (
                 <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-label="مالك السيرفر" />
               )}
+              {isMutedByOwner && (
+                <MicOff className="h-3 w-3 shrink-0 text-red-500" aria-label="المايك مكتوم من المالك" />
+              )}
+              {isDeafenedByOwner && (
+                <HeadphoneOff
+                  className="h-3 w-3 shrink-0 text-red-500"
+                  aria-label="الصوت معزول من المالك"
+                />
+              )}
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-              {member.role === 'owner' ? 'مالك السيرفر' : member.uid === user.uid ? 'أنت' : 'عضو'}
+              {member.role === 'owner'
+                ? 'مالك السيرفر'
+                : isDeafenedByOwner
+                ? 'معزول الصوت'
+                : isMutedByOwner
+                ? 'مايك مكتوم'
+                : member.uid === user.uid
+                ? 'أنت'
+                : 'عضو'}
             </p>
           </div>
         </div>
 
-        {canKick && (
-          <button
-            type="button"
-            title={`طرد ${member.displayName}`}
-            aria-label={`طرد ${member.displayName}`}
-            onClick={() =>
-              setConfirmState({
-                title: `طرد ${member.displayName}`,
-                description: `هل أنت متأكد من طرد "${member.displayName}" من سيرفر "${activeServer?.name}"؟ سيفقد الوصول إلى جميع القنوات والرسائل فورًا.`,
-                confirmLabel: 'طرد العضو',
-                onConfirm: async () => {
-                  await kickMember({ serverId: selectedServerId!, targetUid: member.uid });
-                  notify(`تم طرد ${member.displayName} من السيرفر`);
-                },
-              })
-            }
-            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-slate-400 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 hover:bg-red-500/15 hover:text-red-500 transition-all cursor-pointer"
-          >
-            <UserMinus className="h-4 w-4" />
-          </button>
+        {canModerate && (
+          <div className="flex items-center gap-0.5 shrink-0 opacity-100 lg:opacity-0 lg:group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              title={isMutedByOwner ? 'إلغاء كتم المايك' : 'كتم المايكروفون'}
+              aria-label={isMutedByOwner ? `إلغاء كتم مايك ${member.displayName}` : `كتم مايك ${member.displayName}`}
+              onClick={() =>
+                setMemberModeration({
+                  serverId: selectedServerId!,
+                  targetUid: member.uid,
+                  serverMuted: !isMutedByOwner,
+                  serverDeafened: isDeafenedByOwner,
+                  voiceChannelId: memberVoiceChannelMap[member.uid],
+                }).then(() =>
+                  notify(
+                    !isMutedByOwner
+                      ? `تم كتم مايك ${member.displayName}`
+                      : `تم إلغاء كتم مايك ${member.displayName}`
+                  )
+                )
+              }
+              className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                isMutedByOwner
+                  ? 'bg-red-500/15 text-red-500'
+                  : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-800 dark:hover:text-white'
+              }`}
+            >
+              {isMutedByOwner ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+            </button>
+
+            <button
+              type="button"
+              title={isDeafenedByOwner ? 'إلغاء عزل الصوت' : 'كتم الصوت (عزل)'}
+              aria-label={isDeafenedByOwner ? `إلغاء عزل صوت ${member.displayName}` : `عزل صوت ${member.displayName}`}
+              onClick={() =>
+                setMemberModeration({
+                  serverId: selectedServerId!,
+                  targetUid: member.uid,
+                  serverMuted: isMutedByOwner,
+                  serverDeafened: !isDeafenedByOwner,
+                  voiceChannelId: memberVoiceChannelMap[member.uid],
+                }).then(() =>
+                  notify(
+                    !isDeafenedByOwner
+                      ? `تم كتم وعزل صوت ${member.displayName}`
+                      : `تم إلغاء عزل صوت ${member.displayName}`
+                  )
+                )
+              }
+              className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                isDeafenedByOwner
+                  ? 'bg-red-500/15 text-red-500'
+                  : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-white/10 hover:text-slate-800 dark:hover:text-white'
+              }`}
+            >
+              {isDeafenedByOwner ? (
+                <HeadphoneOff className="h-3.5 w-3.5" />
+              ) : (
+                <Volume2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              title={`إزالة أو حظر ${member.displayName}`}
+              aria-label={`إزالة أو حظر ${member.displayName}`}
+              onClick={() => setRemoveMemberTarget(member)}
+              className="flex h-7 w-7 items-center justify-center rounded-lg text-slate-400 hover:bg-red-500/15 hover:text-red-500 transition-colors cursor-pointer"
+            >
+              <UserMinus className="h-3.5 w-3.5" />
+            </button>
+          </div>
         )}
       </div>
     );
   };
+
+  const isActiveServerMuted = Boolean(
+    selectedServerId && notificationSettings.mutedServerIds.includes(selectedServerId)
+  );
 
   const NavigationColumns = (
     <div className="flex h-full">
@@ -591,6 +1172,33 @@ export default function App() {
         aria-label="قائمة السيرفرات"
         className="w-[72px] shrink-0 flex flex-col items-center py-3 gap-2.5 bg-slate-200/80 dark:bg-[#080B10] border-l border-slate-200 dark:border-white/[0.06] overflow-y-auto"
       >
+        {/* Friends & Direct Messages Button */}
+        <div className="relative flex items-center justify-center w-full">
+          {viewMode === 'friends' && (
+            <span aria-hidden="true" className="absolute right-0 h-8 w-1 rounded-l-full bg-indigo-500" />
+          )}
+          <button
+            type="button"
+            title="الأصدقاء والرسائل الخاصة"
+            aria-label="الأصدقاء والرسائل الخاصة"
+            onClick={() => {
+              setViewMode('friends');
+            }}
+            className={`relative flex h-12 w-12 shrink-0 items-center justify-center transition-all cursor-pointer ${
+              viewMode === 'friends'
+                ? 'rounded-xl bg-indigo-600 text-white'
+                : 'rounded-2xl bg-white dark:bg-[#161B26] text-indigo-600 dark:text-indigo-400 border border-slate-200 dark:border-white/10 hover:rounded-xl hover:bg-indigo-600 hover:text-white'
+            }`}
+          >
+            <Users className="h-5 w-5" />
+            {friendsBadgeCount > 0 && (
+              <span className="absolute -top-1 -left-1 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white tabular-nums ring-2 ring-slate-200 dark:ring-[#080B10]">
+                {friendsBadgeCount > 99 ? '99+' : friendsBadgeCount}
+              </span>
+            )}
+          </button>
+        </div>
+
         <button
           type="button"
           title="إنشاء سيرفر جديد"
@@ -615,7 +1223,9 @@ export default function App() {
 
         <div className="flex-1 flex flex-col items-center gap-2.5 w-full px-2">
           {memberships.map((m) => {
-            const active = m.serverId === selectedServerId;
+            const active = viewMode === 'servers' && m.serverId === selectedServerId;
+            const unreadCount = m.kicked ? 0 : serverUnreadMap[m.serverId] || 0;
+
             return (
               <div key={m.serverId} className="relative flex items-center justify-center w-full">
                 {active && (
@@ -626,20 +1236,34 @@ export default function App() {
                 )}
                 <button
                   type="button"
-                  title={m.serverName}
+                  title={
+                    m.kicked
+                      ? `${m.serverName} (تم إخراجك — اضغط لإعادة الدخول)`
+                      : m.serverName
+                  }
                   aria-label={m.serverName}
                   onClick={() => {
+                    setViewMode('servers');
                     setSelectedServerId(m.serverId);
                     setSelectedChannelId(null);
                   }}
                   style={{ backgroundColor: m.serverIconColor }}
-                  className={`flex h-12 w-12 shrink-0 items-center justify-center text-base font-bold text-white transition-all cursor-pointer ${
+                  className={`relative flex h-12 w-12 shrink-0 items-center justify-center text-base font-bold text-white transition-all cursor-pointer ${
                     active
                       ? 'rounded-xl ring-2 ring-indigo-400 ring-offset-2 ring-offset-slate-200 dark:ring-offset-[#080B10]'
                       : 'rounded-2xl opacity-85 hover:opacity-100 hover:rounded-xl'
-                  }`}
+                  } ${m.kicked ? 'opacity-60 grayscale-[35%]' : ''}`}
                 >
                   {m.serverName.trim().charAt(0)}
+                  {m.kicked ? (
+                    <span className="absolute -bottom-1 -left-1 flex h-5 w-5 items-center justify-center rounded-full bg-amber-500 text-white ring-2 ring-slate-200 dark:ring-[#080B10]">
+                      <RotateCcw className="h-3 w-3" />
+                    </span>
+                  ) : unreadCount > 0 ? (
+                    <span className="absolute -top-1 -left-1 inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white tabular-nums ring-2 ring-slate-200 dark:ring-[#080B10]">
+                      {unreadCount > 99 ? '99+' : unreadCount}
+                    </span>
+                  ) : null}
                 </button>
               </div>
             );
@@ -657,12 +1281,52 @@ export default function App() {
         </button>
       </aside>
 
-      {/* Column 2: Channels Sidebar */}
+      {/* Column 2: Channels Sidebar OR Friends Sidebar */}
       <aside
-        aria-label="القنوات النصية"
+        aria-label={viewMode === 'friends' ? 'الأصدقاء والرسائل' : 'القنوات'}
         className="w-64 shrink-0 flex flex-col bg-slate-100 dark:bg-[#11151E] border-l border-slate-200 dark:border-white/[0.06]"
       >
-        {activeServer ? (
+        {viewMode === 'friends' ? (
+          <FriendsSidebar
+            currentUid={user.uid}
+            friends={friends}
+            incomingRequests={incomingRequests}
+            outgoingRequests={outgoingRequests}
+            dmThreads={dmThreads}
+            readStates={readStates}
+            selectedFriendUid={selectedFriendUid}
+            onSelectFriend={(friend) => {
+              setSelectedFriendUid(friend.uid);
+              setMobileNavOpen(false);
+            }}
+            onSendRequest={(targetUid) => sendFriendRequest({ targetUid, user })}
+            onAcceptRequest={async (req) => {
+              await acceptFriendRequest({ request: req, user });
+              setSelectedFriendUid(req.fromUid);
+              notify(`أصبحتما صديقين مع ${req.fromName}`);
+            }}
+            onDeclineOrCancelRequest={async (reqId) => {
+              await declineOrCancelFriendRequest(reqId);
+              notify('تم تحديث طلب الصداقة');
+            }}
+            onInviteFriend={(friend) => setInviteFriendTarget(friend)}
+            onRemoveFriend={(friend) =>
+              setConfirmState({
+                title: `إزالة ${friend.displayName}`,
+                description: `هل تريد إزالة "${friend.displayName}" من قائمة أصدقائك؟`,
+                confirmLabel: 'إزالة الصديق',
+                onConfirm: async () => {
+                  await removeFriend({ uid: user.uid, friendUid: friend.uid });
+                  if (selectedFriendUid === friend.uid) {
+                    setSelectedFriendUid(null);
+                  }
+                  notify(`تمت إزالة ${friend.displayName} من الأصدقاء`);
+                },
+              })
+            }
+            onNotifyToast={notify}
+          />
+        ) : activeServer ? (
           <>
             <div className="h-14 px-4 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-white/[0.06] shrink-0">
               <div className="flex items-center gap-2 min-w-0">
@@ -673,15 +1337,40 @@ export default function App() {
                   <Crown className="h-3.5 w-3.5 shrink-0 text-amber-500" aria-label="أنت مالك السيرفر" />
                 )}
               </div>
-              <button
-                type="button"
-                title="دعوة أصدقاء"
-                aria-label="دعوة أصدقاء"
-                onClick={() => setShowInviteModal(true)}
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors cursor-pointer"
-              >
-                <UserPlus className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  title={isActiveServerMuted ? 'إلغاء كتم السيرفر' : 'كتم إشعارات السيرفر'}
+                  aria-label={isActiveServerMuted ? 'إلغاء كتم السيرفر' : 'كتم إشعارات السيرفر'}
+                  onClick={() => {
+                    const muted = notificationSettings.mutedServerIds;
+                    const nextMuted = isActiveServerMuted
+                      ? muted.filter((id) => id !== activeServer.id)
+                      : [...muted, activeServer.id];
+                    saveNotificationSettings({
+                      uid: user.uid,
+                      settings: { ...notificationSettings, mutedServerIds: nextMuted },
+                    });
+                    notify(isActiveServerMuted ? 'تم تفعيل إشعارات السيرفر' : 'تم كتم إشعارات السيرفر');
+                  }}
+                  className={`flex h-8 w-8 items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                    isActiveServerMuted
+                      ? 'text-amber-500 bg-amber-500/10'
+                      : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-white/10'
+                  }`}
+                >
+                  {isActiveServerMuted ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4" />}
+                </button>
+                <button
+                  type="button"
+                  title="دعوة أصدقاء"
+                  aria-label="دعوة أصدقاء"
+                  onClick={() => setShowInviteModal(true)}
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-indigo-600 dark:text-indigo-400 hover:bg-indigo-500/10 transition-colors cursor-pointer"
+                >
+                  <UserPlus className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
@@ -708,6 +1397,7 @@ export default function App() {
                 <div className="space-y-1">
                   {textChannels.map((ch) => {
                     const isSelected = ch.id === selectedChannelId;
+                    const chUnread = channelUnreadMap[ch.id] || 0;
                     return (
                       <div
                         key={ch.id}
@@ -723,10 +1413,17 @@ export default function App() {
                             setSelectedChannelId(ch.id);
                             setMobileNavOpen(false);
                           }}
-                          className="flex-1 flex items-center gap-2 min-w-0 text-right cursor-pointer min-h-[28px]"
+                          className="flex-1 flex items-center justify-between gap-2 min-w-0 text-right cursor-pointer min-h-[28px]"
                         >
-                          <Hash className="h-4 w-4 shrink-0 opacity-75" />
-                          <span className="text-sm truncate">{ch.name}</span>
+                          <span className="flex items-center gap-2 min-w-0">
+                            <Hash className="h-4 w-4 shrink-0 opacity-75" />
+                            <span className="text-sm truncate">{ch.name}</span>
+                          </span>
+                          {chUnread > 0 && (
+                            <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold text-white tabular-nums shrink-0">
+                              {chUnread > 99 ? '99+' : chUnread}
+                            </span>
+                          )}
                         </button>
                         {isServerOwner && textChannels.length > 1 && (
                           <button
@@ -893,11 +1590,17 @@ export default function App() {
                                       </span>
                                     </div>
                                     <div className="flex items-center gap-1 shrink-0 text-slate-400">
+                                      {p.isCameraOn && (
+                                        <Video className="h-3.5 w-3.5 text-indigo-400" aria-label="كاميرا مفعّلة" />
+                                      )}
+                                      {p.isScreenSharing && (
+                                        <Monitor className="h-3.5 w-3.5 text-emerald-400" aria-label="يشارك الشاشة" />
+                                      )}
                                       {(p.isMuted || p.isDeafened) && (
-                                        <MicOff className="h-3.5 w-3.5 text-red-400" aria-label="مكتوم" />
+                                        <MicOff className="h-3.5 w-3.5 text-red-400" aria-label="المايك مكتوم" />
                                       )}
                                       {p.isDeafened && (
-                                        <VolumeX className="h-3.5 w-3.5 text-red-400" aria-label="صوت مكتوم" />
+                                        <HeadphoneOff className="h-3.5 w-3.5 text-red-400" aria-label="معزول الصوت" />
                                       )}
                                     </div>
                                   </div>
@@ -939,43 +1642,79 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 gap-1.5">
+                <div className="grid grid-cols-4 gap-1.5">
                   <button
                     type="button"
                     onClick={voice.toggleMute}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 px-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    disabled={voice.serverMuted || voice.serverDeafened}
+                    title={voice.isMuted || voice.isDeafened ? 'إلغاء الكتم' : 'كتم المايك'}
+                    aria-label={voice.isMuted || voice.isDeafened ? 'إلغاء الكتم' : 'كتم المايك'}
+                    className={`flex items-center justify-center rounded-lg py-2 transition-colors cursor-pointer disabled:opacity-50 ${
                       voice.isMuted || voice.isDeafened
                         ? 'bg-red-500/20 text-red-600 dark:text-red-300'
                         : 'bg-white dark:bg-[#181E2B] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10'
                     }`}
                   >
                     {voice.isMuted || voice.isDeafened ? (
-                      <MicOff className="h-3.5 w-3.5 shrink-0" />
+                      <MicOff className="h-3.5 w-3.5" />
                     ) : (
-                      <Mic className="h-3.5 w-3.5 shrink-0" />
+                      <Mic className="h-3.5 w-3.5" />
                     )}
-                    <span className="truncate">
-                      {voice.isMuted || voice.isDeafened ? 'إلغاء الكتم' : 'كتم المايك'}
-                    </span>
                   </button>
 
                   <button
                     type="button"
                     onClick={voice.toggleDeafen}
-                    className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 px-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    disabled={voice.serverDeafened}
+                    title={voice.isDeafened ? 'إلغاء عزل الصوت' : 'عزل الصوت'}
+                    aria-label={voice.isDeafened ? 'إلغاء عزل الصوت' : 'عزل الصوت'}
+                    className={`flex items-center justify-center rounded-lg py-2 transition-colors cursor-pointer disabled:opacity-50 ${
                       voice.isDeafened
                         ? 'bg-red-500/20 text-red-600 dark:text-red-300'
                         : 'bg-white dark:bg-[#181E2B] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10'
                     }`}
                   >
                     {voice.isDeafened ? (
-                      <VolumeX className="h-3.5 w-3.5 shrink-0" />
+                      <VolumeX className="h-3.5 w-3.5" />
                     ) : (
-                      <Volume2 className="h-3.5 w-3.5 shrink-0" />
+                      <Volume2 className="h-3.5 w-3.5" />
                     )}
-                    <span className="truncate">
-                      {voice.isDeafened ? 'تشغيل الصوت' : 'كتم الصوت'}
-                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={voice.toggleCamera}
+                    title={voice.isCameraOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}
+                    aria-label={voice.isCameraOn ? 'إيقاف الكاميرا' : 'تشغيل الكاميرا'}
+                    className={`flex items-center justify-center rounded-lg py-2 transition-colors cursor-pointer ${
+                      voice.isCameraOn
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white dark:bg-[#181E2B] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {voice.isCameraOn ? (
+                      <Video className="h-3.5 w-3.5" />
+                    ) : (
+                      <VideoOff className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={voice.toggleScreenShare}
+                    title={voice.isScreenSharing ? 'إيقاف مشاركة الشاشة' : 'مشاركة الشاشة'}
+                    aria-label={voice.isScreenSharing ? 'إيقاف مشاركة الشاشة' : 'مشاركة الشاشة'}
+                    className={`flex items-center justify-center rounded-lg py-2 transition-colors cursor-pointer ${
+                      voice.isScreenSharing
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white dark:bg-[#181E2B] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {voice.isScreenSharing ? (
+                      <Monitor className="h-3.5 w-3.5" />
+                    ) : (
+                      <MonitorOff className="h-3.5 w-3.5" />
+                    )}
                   </button>
                 </div>
               </div>
@@ -999,7 +1738,8 @@ export default function App() {
                   onClick={() =>
                     setConfirmState({
                       title: `حذف سيرفر ${activeServer.name}`,
-                      description: 'سيؤدي حذف السيرفر إلى إزالته من قائمتك وحظر الوصول إليه للجميع. هل تريد المتابعة؟',
+                      description:
+                        'سيؤدي حذف السيرفر إلى إزالته من قائمتك وحظر الوصول إليه للجميع. هل تريد المتابعة؟',
                       confirmLabel: 'حذف السيرفر',
                       onConfirm: async () => {
                         await deleteServer({ serverId: activeServer.id, uid: user.uid });
@@ -1019,7 +1759,8 @@ export default function App() {
                   onClick={() =>
                     setConfirmState({
                       title: `مغادرة ${activeServer.name}`,
-                      description: 'هل تريد مغادرة هذا السيرفر؟ ستحتاج إلى رابط دعوة للعودة لاحقًا.',
+                      description:
+                        'هل تريد مغادرة هذا السيرفر؟ ستحتاج إلى رابط دعوة للعودة لاحقًا.',
                       confirmLabel: 'مغادرة',
                       onConfirm: async () => {
                         await leaveServer({ serverId: activeServer.id, uid: user.uid });
@@ -1037,10 +1778,12 @@ export default function App() {
         ) : (
           <div className="flex-1 flex flex-col items-center justify-center p-5 text-center">
             <p className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              لا يوجد سيرفر محدد
+              {selectedMembership?.kicked ? selectedMembership.serverName : 'لا يوجد سيرفر محدد'}
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-              أنشئ سيرفرًا جديدًا أو انضم عبر رابط دعوة من القائمة الجانبية.
+              {selectedMembership?.kicked
+                ? 'تم إخراجك من هذا السيرفر، يمكنك إعادة الدخول من الشاشة الرئيسية.'
+                : 'أنشئ سيرفرًا جديدًا أو انضم عبر رابط دعوة من القائمة الجانبية.'}
             </p>
           </div>
         )}
@@ -1049,21 +1792,26 @@ export default function App() {
         <div className="p-3 bg-slate-200/70 dark:bg-[#0D1017] border-t border-slate-200 dark:border-white/[0.06] space-y-2.5 shrink-0">
           <PWAInstallButton className="w-full" />
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Avatar
-                src={user.photoURL || ''}
-                name={user.displayName || 'مستخدم'}
-                size="sm"
-              />
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(user.uid).then(() => {
+                  notify('تم نسخ معرّفك الفريد (ID)');
+                }).catch(() => {});
+              }}
+              title={`نسخ المعرّف: ${user.uid}`}
+              className="flex items-center gap-2.5 min-w-0 text-right cursor-pointer"
+            >
+              <Avatar src={user.photoURL || ''} name={user.displayName || 'مستخدم'} size="sm" />
               <div className="min-w-0">
                 <p className="text-xs font-bold truncate text-slate-900 dark:text-white">
                   {user.displayName || 'مستخدم'}
                 </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  متصل
+                <p className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate max-w-[130px]">
+                  {user.uid}
                 </p>
               </div>
-            </div>
+            </button>
             <button
               type="button"
               onClick={handleSignOut}
@@ -1081,7 +1829,7 @@ export default function App() {
 
   return (
     <div className="h-dvh w-full flex overflow-hidden bg-slate-50 dark:bg-[#0B0E14] text-slate-900 dark:text-slate-100">
-      {/* Desktop Navigation Columns (Servers + Channels) */}
+      {/* Desktop Navigation Columns (Servers + Channels/Friends) */}
       <div className="hidden md:flex h-full shrink-0">{NavigationColumns}</div>
 
       {/* Mobile Navigation Drawer */}
@@ -1095,7 +1843,7 @@ export default function App() {
         </div>
       )}
 
-      {/* Column 3 (Center): Active Channel & Real-Time Messages */}
+      {/* Column 3 (Center): Active Channel / Voice Stage / Friends DM */}
       <main className="flex-1 min-w-0 flex flex-col bg-white dark:bg-[#141821]">
         {/* Top Channel Header */}
         <header className="h-14 px-4 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-white/[0.06] shrink-0">
@@ -1109,7 +1857,14 @@ export default function App() {
               <Menu className="h-5 w-5" />
             </button>
 
-            {activeChannel ? (
+            {viewMode === 'friends' ? (
+              <div className="flex items-center gap-2 min-w-0">
+                <MessageSquare className="h-5 w-5 shrink-0 text-indigo-500" />
+                <h1 className="font-display text-base font-bold truncate text-slate-900 dark:text-white">
+                  {selectedFriend ? selectedFriend.displayName : 'الأصدقاء والرسائل الخاصة'}
+                </h1>
+              </div>
+            ) : activeChannel ? (
               <div className="flex items-center gap-2 min-w-0">
                 <Hash className="h-5 w-5 shrink-0 text-slate-400" />
                 <h1 className="font-display text-base font-bold truncate text-slate-900 dark:text-white">
@@ -1134,8 +1889,57 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            {activeServer && (
+            <button
+              type="button"
+              onClick={() => setShowNotificationsModal(true)}
+              aria-label="مركز الإشعارات وإعداداتها"
+              title="مركز الإشعارات وإعداداتها"
+              className="relative inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] h-9 w-9 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 transition-colors shrink-0 cursor-pointer"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-1 -left-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white tabular-nums">
+                  {unreadNotifCount > 99 ? '99+' : unreadNotifCount}
+                </span>
+              )}
+            </button>
+
+            {viewMode === 'servers' && activeServer && (
               <>
+                {activeChannel && (
+                  <button
+                    type="button"
+                    title={
+                      notificationSettings.mutedChannelIds.includes(activeChannel.id)
+                        ? 'إلغاء كتم إشعارات القناة'
+                        : 'كتم إشعارات هذه القناة'
+                    }
+                    aria-label="كتم أو تفعيل إشعارات القناة"
+                    onClick={() => {
+                      const isMuted = notificationSettings.mutedChannelIds.includes(activeChannel.id);
+                      const nextMuted = isMuted
+                        ? notificationSettings.mutedChannelIds.filter((id) => id !== activeChannel.id)
+                        : [...notificationSettings.mutedChannelIds, activeChannel.id];
+                      saveNotificationSettings({
+                        uid: user.uid,
+                        settings: { ...notificationSettings, mutedChannelIds: nextMuted },
+                      });
+                      notify(isMuted ? `تم تفعيل إشعارات #${activeChannel.name}` : `تم كتم إشعارات #${activeChannel.name}`);
+                    }}
+                    className={`inline-flex items-center justify-center rounded-xl border h-9 w-9 transition-colors shrink-0 cursor-pointer ${
+                      notificationSettings.mutedChannelIds.includes(activeChannel.id)
+                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                        : 'border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/10'
+                    }`}
+                  >
+                    {notificationSettings.mutedChannelIds.includes(activeChannel.id) ? (
+                      <BellOff className="h-4 w-4" />
+                    ) : (
+                      <Bell className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => setShowInviteModal(true)}
@@ -1165,105 +1969,99 @@ export default function App() {
           </div>
         </header>
 
-        {/* Active Voice Call Strip (visible on both desktop and mobile while connected) */}
+        {/* Active Voice & Video Stage */}
         {voice.activeVoice && (
-          <div className="px-4 py-2.5 border-b border-slate-200 dark:border-white/[0.06] bg-slate-100/90 dark:bg-[#0F141D] flex flex-wrap items-center justify-between gap-3 shrink-0">
-            <div className="flex items-center gap-2.5 flex-wrap min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-emerald-600 dark:text-emerald-400 shrink-0">
-                <Headphones className="h-4 w-4" />
-                <span>{voice.activeVoice.channelName}</span>
-                <span className="font-mono tabular-nums opacity-75">
-                  ({voice.participants.length}/{VALIDATION_LIMITS.MAX_VOICE_PARTICIPANTS})
-                </span>
-              </div>
-
-              <div className="flex items-center gap-2 flex-wrap">
-                {voice.participants.map((p) => {
-                  const speaking = voice.speakingMap[p.uid] ?? p.isSpeaking;
-                  return (
-                    <div
-                      key={p.uid}
-                      className={`flex items-center gap-1.5 rounded-xl px-2 py-1 text-xs transition-all ${
-                        speaking
-                          ? 'ring-2 ring-emerald-400 bg-emerald-500/15 text-slate-900 dark:text-white font-semibold'
-                          : 'border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-300'
-                      }`}
-                    >
-                      <Avatar
-                        src={p.photoURL}
-                        name={p.displayName}
-                        size="sm"
-                        className={`!h-6 !w-6 !text-[10px] ${
-                          speaking ? 'ring-2 ring-emerald-400' : ''
-                        }`}
-                      />
-                      <span className="max-w-[96px] truncate">{p.displayName}</span>
-                      {(p.isMuted || p.isDeafened) && (
-                        <MicOff className="h-3 w-3 text-red-400 shrink-0" />
-                      )}
-                      {p.isDeafened && (
-                        <VolumeX className="h-3 w-3 text-red-400 shrink-0" />
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={voice.toggleMute}
-                title="كتم المايكروفون"
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[36px] cursor-pointer ${
-                  voice.isMuted || voice.isDeafened
-                    ? 'bg-red-500/15 text-red-600 dark:text-red-300 border border-red-500/30'
-                    : 'border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10'
-                }`}
-              >
-                {voice.isMuted || voice.isDeafened ? (
-                  <MicOff className="h-3.5 w-3.5" />
-                ) : (
-                  <Mic className="h-3.5 w-3.5" />
-                )}
-                <span>{voice.isMuted || voice.isDeafened ? 'إلغاء كتم المايك' : 'كتم المايكروفون'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={voice.toggleDeafen}
-                title="كتم الصوت"
-                className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 min-h-[36px] cursor-pointer ${
-                  voice.isDeafened
-                    ? 'bg-red-500/15 text-red-600 dark:text-red-300 border border-red-500/30'
-                    : 'border border-slate-200 dark:border-white/10 bg-white dark:bg-[#161B26] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-white/10'
-                }`}
-              >
-                {voice.isDeafened ? (
-                  <VolumeX className="h-3.5 w-3.5" />
-                ) : (
-                  <Volume2 className="h-3.5 w-3.5" />
-                )}
-                <span>{voice.isDeafened ? 'إلغاء كتم الصوت' : 'كتم الصوت'}</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={voice.leaveChannel}
-                title="الخروج"
-                className="inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-red-500 transition-colors whitespace-nowrap shrink-0 min-h-[36px] cursor-pointer"
-              >
-                <PhoneOff className="h-3.5 w-3.5" />
-                <span>الخروج</span>
-              </button>
-            </div>
-          </div>
+          <VoiceStage
+            channelName={voice.activeVoice.channelName}
+            currentUid={user.uid}
+            participants={voice.participants}
+            speakingMap={voice.speakingMap}
+            isMuted={voice.isMuted}
+            isDeafened={voice.isDeafened}
+            serverMuted={voice.serverMuted}
+            serverDeafened={voice.serverDeafened}
+            isCameraOn={voice.isCameraOn}
+            isScreenSharing={voice.isScreenSharing}
+            localCameraStream={voice.localCameraStream}
+            localScreenStream={voice.localScreenStream}
+            remoteMediaMap={voice.remoteMediaMap}
+            onToggleMute={voice.toggleMute}
+            onToggleDeafen={voice.toggleDeafen}
+            onToggleCamera={voice.toggleCamera}
+            onToggleScreenShare={voice.toggleScreenShare}
+            onLeave={voice.leaveChannel}
+          />
         )}
 
         {/* Center Viewport Content */}
-        {!membershipsLoaded ? (
+        {viewMode === 'friends' ? (
+          <DirectMessagePane
+            currentUid={user.uid}
+            friend={selectedFriend}
+            messages={dmMessages}
+            loading={dmLoading}
+            isMutedDm={Boolean(
+              selectedFriend && notificationSettings.mutedDmIds.includes(selectedFriend.dmId)
+            )}
+            onToggleMuteDm={() => {
+              if (!selectedFriend) return;
+              const dmId = selectedFriend.dmId;
+              const isMuted = notificationSettings.mutedDmIds.includes(dmId);
+              const nextMuted = isMuted
+                ? notificationSettings.mutedDmIds.filter((id) => id !== dmId)
+                : [...notificationSettings.mutedDmIds, dmId];
+              saveNotificationSettings({
+                uid: user.uid,
+                settings: { ...notificationSettings, mutedDmIds: nextMuted },
+              });
+              notify(isMuted ? 'تم تفعيل تنبيهات المحادثة' : 'تم كتم تنبيهات المحادثة');
+            }}
+            onInviteFriend={(f) => setInviteFriendTarget(f)}
+            onSendMessage={async (text) => {
+              if (!selectedFriend) return;
+              await sendDirectMessage({
+                dmId: selectedFriend.dmId,
+                recipientUid: selectedFriend.uid,
+                text,
+                user,
+              });
+            }}
+            onDeleteMessage={async (messageId) => {
+              if (!selectedFriend) return;
+              await deleteDirectMessage({ dmId: selectedFriend.dmId, messageId });
+              notify('تم حذف الرسالة');
+            }}
+            formatTime={formatMessageTime}
+          />
+        ) : !membershipsLoaded ? (
           <div className="flex-1 flex items-center justify-center p-8 text-sm text-slate-500 dark:text-slate-400">
             جارٍ تحميل سيرفراتك...
+          </div>
+        ) : selectedMembership?.kicked ? (
+          <div className="flex-1 flex items-center justify-center p-6">
+            <div className="w-full max-w-md rounded-2xl border border-amber-500/30 bg-amber-500/5 dark:bg-[#11151E] p-8 text-center space-y-4">
+              <div
+                style={{ backgroundColor: selectedMembership.serverIconColor }}
+                className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl text-xl font-bold text-white"
+              >
+                {selectedMembership.serverName.charAt(0)}
+              </div>
+              <h2 className="font-display text-xl font-bold">
+                تم إخراجك من سيرفر {selectedMembership.serverName}
+              </h2>
+              <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                أخرجك مالك السيرفر بشكل عادي. لا يزال السيرفر ظاهرًا في قائمتك ويمكنك إعادة الدخول بضغطة واحدة بدون رابط دعوة.
+              </p>
+              <button
+                type="button"
+                disabled={rejoining}
+                onClick={() => handleRejoinKicked(selectedMembership)}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 cursor-pointer"
+              >
+                <RotateCcw className={`h-4 w-4 ${rejoining ? 'animate-spin' : ''}`} />
+                <span>{rejoining ? 'جارٍ إعادة الدخول...' : 'إعادة الدخول إلى السيرفر'}</span>
+              </button>
+            </div>
           </div>
         ) : !activeServer ? (
           <div className="flex-1 flex items-center justify-center p-6">
@@ -1324,7 +2122,8 @@ export default function App() {
                   مرحبًا بك في قناة #{activeChannel.name}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                  {activeChannel.description || 'هذه بداية المحادثة في هذه القناة النصية. الرسائل هنا محمية ومحصورة بأعضاء السيرفر فقط.'}
+                  {activeChannel.description ||
+                    'هذه بداية المحادثة في هذه القناة النصية. الرسائل هنا محمية ومحصورة بأعضاء السيرفر فقط.'}
                 </p>
               </div>
 
@@ -1452,20 +2251,25 @@ export default function App() {
       </main>
 
       {/* Column 4 (Leftmost in RTL): Members Sidebar */}
-      {activeServer && showMembersPanel && (
+      {viewMode === 'servers' && activeServer && showMembersPanel && (
         <aside
           aria-label="قائمة الأعضاء"
-          className="hidden lg:flex w-60 shrink-0 flex-col bg-slate-100 dark:bg-[#11151E] border-r border-slate-200 dark:border-white/[0.06]"
+          className="hidden lg:flex w-64 shrink-0 flex-col bg-slate-100 dark:bg-[#11151E] border-r border-slate-200 dark:border-white/[0.06]"
         >
           <div className="h-14 px-4 flex items-center justify-between border-b border-slate-200 dark:border-white/[0.06] shrink-0">
             <span className="text-xs font-bold text-slate-700 dark:text-slate-200">
               الأعضاء · <span className="tabular-nums">{members.length}</span>
             </span>
             {isServerOwner && (
-              <span className="inline-flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400 font-medium">
-                <ShieldAlert className="h-3.5 w-3.5" />
-                <span>إدارة</span>
-              </span>
+              <button
+                type="button"
+                onClick={() => setShowBannedModal(true)}
+                title="قائمة المحظورين"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-amber-600 dark:text-amber-400 font-semibold hover:bg-amber-500/10 transition-colors cursor-pointer"
+              >
+                <ShieldBan className="h-3.5 w-3.5" />
+                <span>المحظورون ({bans.length})</span>
+              </button>
             )}
           </div>
 
@@ -1492,7 +2296,7 @@ export default function App() {
       )}
 
       {/* Mobile Members Slide-over Drawer */}
-      {activeServer && mobileMembersOpen && (
+      {viewMode === 'servers' && activeServer && mobileMembersOpen && (
         <div className="fixed inset-0 z-40 flex justify-end lg:hidden">
           <div
             className="flex-1 bg-black/60 backdrop-blur-sm"
@@ -1503,14 +2307,30 @@ export default function App() {
               <span className="text-sm font-bold">
                 الأعضاء · <span className="tabular-nums">{members.length}</span>
               </span>
-              <button
-                type="button"
-                onClick={() => setMobileMembersOpen(false)}
-                aria-label="إغلاق قائمة الأعضاء"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1">
+                {isServerOwner && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMembersOpen(false);
+                      setShowBannedModal(true);
+                    }}
+                    title="المحظورون"
+                    className="flex h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-amber-500 hover:bg-amber-500/10 cursor-pointer"
+                  >
+                    <ShieldAlert className="h-3.5 w-3.5" />
+                    <span>{bans.length}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setMobileMembersOpen(false)}
+                  aria-label="إغلاق قائمة الأعضاء"
+                  className="flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto p-3 space-y-5">
               {ownerMembers.length > 0 && (
@@ -1538,7 +2358,7 @@ export default function App() {
       {toastMsg && (
         <div
           role="status"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-900 dark:bg-[#1C2230] px-4 py-2.5 text-xs font-semibold text-white shadow-xl"
+          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-900 dark:bg-[#1C2230] px-4 py-2.5 text-xs font-semibold text-white shadow-xl max-w-[90vw] truncate"
         >
           {toastMsg}
         </div>
@@ -1590,6 +2410,104 @@ export default function App() {
               window.history.replaceState({}, '', '/');
             }
           }}
+        />
+      )}
+
+      {removeMemberTarget && activeServer && (
+        <RemoveMemberChoiceModal
+          member={removeMemberTarget}
+          serverName={activeServer.name}
+          onSoftKick={async () => {
+            await softKickMember({
+              serverId: activeServer.id,
+              targetUid: removeMemberTarget.uid,
+              voiceChannelId: memberVoiceChannelMap[removeMemberTarget.uid],
+            });
+            notify(`تم إخراج ${removeMemberTarget.displayName} (إخراج عادي)`);
+          }}
+          onPermanentBan={async () => {
+            await banMember({
+              serverId: activeServer.id,
+              targetUid: removeMemberTarget.uid,
+              targetDisplayName: removeMemberTarget.displayName,
+              ownerUid: user.uid,
+              voiceChannelId: memberVoiceChannelMap[removeMemberTarget.uid],
+            });
+            notify(`تم حظر ${removeMemberTarget.displayName} نهائيًا`);
+          }}
+          onClose={() => setRemoveMemberTarget(null)}
+        />
+      )}
+
+      {showBannedModal && activeServer && (
+        <BannedMembersModal
+          serverName={activeServer.name}
+          bans={bans}
+          onUnban={async (targetUid) => {
+            await unbanMember({ serverId: activeServer.id, targetUid });
+            notify('تم رفع الحظر بنجاح');
+          }}
+          onClose={() => setShowBannedModal(false)}
+        />
+      )}
+
+      {inviteFriendTarget && (
+        <InviteFriendToServerModal
+          friend={inviteFriendTarget}
+          memberships={memberships}
+          onInvite={async (membership) => {
+            await inviteFriendToServer({
+              friendUid: inviteFriendTarget.uid,
+              membership,
+              user,
+            });
+            notify(`تمت دعوة ${inviteFriendTarget.displayName} إلى "${membership.serverName}"`);
+          }}
+          onClose={() => setInviteFriendTarget(null)}
+        />
+      )}
+
+      {showNotificationsModal && (
+        <NotificationsPanel
+          notifications={notifications}
+          settings={notificationSettings}
+          memberships={memberships}
+          friends={friends}
+          browserPermission={
+            typeof Notification === 'undefined' ? 'unsupported' : Notification.permission
+          }
+          onRequestBrowserPermission={handleRequestBrowserPermission}
+          onUpdateSettings={async (next) => {
+            setNotificationSettings(next);
+            await saveNotificationSettings({ uid: user.uid, settings: next });
+          }}
+          onMarkRead={(notifId) => markNotificationRead({ uid: user.uid, notifId })}
+          onMarkAllRead={() =>
+            markAllNotificationsRead({
+              uid: user.uid,
+              notifIds: notifications.filter((n) => !n.read).map((n) => n.id),
+            })
+          }
+          onDeleteNotification={(notifId) => deleteNotification({ uid: user.uid, notifId })}
+          onAcceptServerInvite={async (n) => {
+            if (!n.inviteCode) return;
+            const inv = await lookupInvite(n.inviteCode);
+            if (!inv) {
+              notify('رابط الدعوة غير صالح أو منتهي الصلاحية.');
+              return;
+            }
+            await handleJoinInvite(inv);
+            await markNotificationRead({ uid: user.uid, notifId: n.id });
+          }}
+          onOpenFriendRequests={() => {
+            setViewMode('friends');
+            setMobileNavOpen(true);
+          }}
+          onOpenDm={(_dmId, fromUid) => {
+            setViewMode('friends');
+            setSelectedFriendUid(fromUid);
+          }}
+          onClose={() => setShowNotificationsModal(false)}
         />
       )}
 

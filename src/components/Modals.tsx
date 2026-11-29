@@ -1,10 +1,26 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, Hash, Headphones, Link2, RefreshCw, UserPlus, X } from 'lucide-react';
+import {
+  Ban,
+  Check,
+  Copy,
+  Hash,
+  Headphones,
+  Link2,
+  RefreshCw,
+  ShieldBan,
+  UserMinus,
+  UserPlus,
+  X,
+} from 'lucide-react';
 import {
   SERVER_COLOR_PALETTE,
   VALIDATION_LIMITS,
   type ChannelType,
+  type ServerBan,
   type ServerInvite,
+  type ServerMember,
+  type UserFriend,
+  type UserMembership,
 } from '../types/chat';
 
 interface BaseModalProps {
@@ -529,3 +545,204 @@ export const ConfirmActionModal: React.FC<{
     </BaseModal>
   );
 };
+
+/* ---------------- Invite Friend To Server Modal ---------------- */
+export const InviteFriendToServerModal: React.FC<{
+  friend: UserFriend;
+  memberships: UserMembership[];
+  onInvite: (membership: UserMembership) => Promise<void>;
+  onClose: () => void;
+}> = ({ friend, memberships, onInvite, onClose }) => {
+  const [sendingServerId, setSendingServerId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const activeServers = memberships.filter((m) => !m.kicked);
+
+  return (
+    <BaseModal title={`دعوة ${friend.displayName} إلى سيرفر`} onClose={onClose}>
+      <div className="space-y-4">
+        {activeServers.length === 0 ? (
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            لست عضوًا في أي سيرفر حاليًا. أنشئ سيرفرًا أولًا لدعوة أصدقائك إليه.
+          </p>
+        ) : (
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {activeServers.map((m) => (
+              <div
+                key={m.serverId}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0E14] p-3"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <div
+                    style={{ backgroundColor: m.serverIconColor }}
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-sm font-bold text-white"
+                  >
+                    {m.serverName.charAt(0)}
+                  </div>
+                  <span className="text-sm font-bold truncate">{m.serverName}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={sendingServerId !== null}
+                  onClick={async () => {
+                    setSendingServerId(m.serverId);
+                    setError(null);
+                    try {
+                      await onInvite(m);
+                      onClose();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'تعذّر إرسال الدعوة');
+                    } finally {
+                      setSendingServerId(null);
+                    }
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-indigo-500 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  <span>{sendingServerId === m.serverId ? 'جارٍ الإرسال...' : 'إرسال دعوة'}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {error && <p className="text-xs font-medium text-red-500">{error}</p>}
+      </div>
+    </BaseModal>
+  );
+};
+
+/* ---------------- Remove Member Choice Modal (Soft Kick vs Permanent Ban) ---------------- */
+export const RemoveMemberChoiceModal: React.FC<{
+  member: ServerMember;
+  serverName: string;
+  onSoftKick: () => Promise<void>;
+  onPermanentBan: () => Promise<void>;
+  onClose: () => void;
+}> = ({ member, serverName, onSoftKick, onPermanentBan, onClose }) => {
+  const [submitting, setSubmitting] = useState<'kick' | 'ban' | null>(null);
+
+  return (
+    <BaseModal title={`إدارة عضوية ${member.displayName}`} onClose={onClose}>
+      <div className="space-y-4">
+        <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+          اختر طريقة إزالة <strong>{member.displayName}</strong> من سيرفر <strong>{serverName}</strong>:
+        </p>
+
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            disabled={submitting !== null}
+            onClick={async () => {
+              setSubmitting('kick');
+              try {
+                await onSoftKick();
+                onClose();
+              } finally {
+                setSubmitting(null);
+              }
+            }}
+            className="w-full text-right rounded-xl border border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/15 p-3.5 transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-amber-700 dark:text-amber-300 mb-1">
+              <UserMinus className="h-4 w-4 shrink-0" />
+              <span>{submitting === 'kick' ? 'جارٍ الإخراج...' : 'إخراج عادي من السيرفر'}</span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              يُزال العضو من السيرفر فورًا، لكن يبقى السيرفر ظاهرًا في قائمته ويستطيع إعادة الدخول بضغطة واحدة بدون رابط دعوة.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={submitting !== null}
+            onClick={async () => {
+              setSubmitting('ban');
+              try {
+                await onPermanentBan();
+                onClose();
+              } finally {
+                setSubmitting(null);
+              }
+            }}
+            className="w-full text-right rounded-xl border border-red-500/30 bg-red-500/10 hover:bg-red-500/15 p-3.5 transition-colors disabled:opacity-50 cursor-pointer"
+          >
+            <div className="flex items-center gap-2 text-sm font-bold text-red-600 dark:text-red-400 mb-1">
+              <Ban className="h-4 w-4 shrink-0" />
+              <span>{submitting === 'ban' ? 'جارٍ الحظر...' : 'حظر نهائي من السيرفر'}</span>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              يُمنع العضو من الدخول إلى السيرفر نهائيًا (حتى عبر روابط الدعوة)، ويختفي السيرفر من قائمته.
+            </p>
+          </button>
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={submitting !== null}
+            className="rounded-xl px-4 py-2 text-sm font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5 cursor-pointer"
+          >
+            إلغاء
+          </button>
+        </div>
+      </div>
+    </BaseModal>
+  );
+};
+
+/* ---------------- Banned Members Modal ---------------- */
+export const BannedMembersModal: React.FC<{
+  serverName: string;
+  bans: ServerBan[];
+  onUnban: (uid: string) => Promise<void>;
+  onClose: () => void;
+}> = ({ serverName, bans, onUnban, onClose }) => {
+  const [unbanningUid, setUnbanningUid] = useState<string | null>(null);
+
+  return (
+    <BaseModal title={`المحظورون في ${serverName}`} onClose={onClose}>
+      <div className="space-y-3">
+        {bans.length === 0 ? (
+          <div className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            لا يوجد أعضاء محظورون حاليًا.
+          </div>
+        ) : (
+          <div className="space-y-2 max-h-72 overflow-y-auto">
+            {bans.map((ban) => (
+              <div
+                key={ban.uid}
+                className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-[#0B0E14] px-3.5 py-2.5"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <ShieldBan className="h-4 w-4 text-red-500 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold truncate">{ban.displayName}</p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">{ban.uid}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={unbanningUid === ban.uid}
+                  onClick={async () => {
+                    setUnbanningUid(ban.uid);
+                    try {
+                      await onUnban(ban.uid);
+                    } finally {
+                      setUnbanningUid(null);
+                    }
+                  }}
+                  className="rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#171C28] px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/10 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {unbanningUid === ban.uid ? 'جارٍ الرفع...' : 'رفع الحظر'}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </BaseModal>
+  );
+};
+

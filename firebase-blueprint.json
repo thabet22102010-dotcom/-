@@ -34,7 +34,7 @@
     },
     "UserMembership": {
       "title": "UserMembership",
-      "description": "Per-user membership index entry pointing to a joined server.",
+      "description": "Per-user membership index entry pointing to a joined or soft-kicked server.",
       "type": "object",
       "properties": {
         "serverId": {
@@ -64,6 +64,9 @@
           "type": "string",
           "enum": ["owner", "member"]
         },
+        "kicked": {
+          "type": "boolean"
+        },
         "joinedAt": {
           "type": "string",
           "format": "date-time"
@@ -71,9 +74,320 @@
       },
       "required": ["serverId", "userId", "serverName", "serverIconColor", "role", "joinedAt"]
     },
+    "UserFriend": {
+      "title": "UserFriend",
+      "description": "Confirmed friend entry inside a user's private friends list.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "photoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "dmId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "photoURL", "dmId", "createdAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Pending friend request between two users.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fromPhotoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "toUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "toName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "toPhotoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "fromUid", "fromName", "fromPhotoURL", "toUid", "toName", "toPhotoURL", "status", "createdAt"]
+    },
+    "DirectMessageThread": {
+      "title": "DirectMessageThread",
+      "description": "Private 1-on-1 direct message thread between two friends.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "participants": {
+          "type": "array"
+        },
+        "messageCount": {
+          "type": "number"
+        },
+        "lastMessageText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "lastMessageSenderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastMessageSenderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "participants", "messageCount", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "A real-time private message inside a direct message thread.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dmId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "senderPhotoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "dmId", "senderId", "senderName", "senderPhotoURL", "text", "createdAt"]
+    },
+    "UserNotification": {
+      "title": "UserNotification",
+      "description": "Real-time notification item delivered to a user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recipientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["friend_request", "server_invite", "dm_message"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 240
+        },
+        "fromUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fromName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "fromPhotoURL": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "serverId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "serverName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "serverIconColor": {
+          "type": "string",
+          "minLength": 7,
+          "maxLength": 7,
+          "pattern": "^#[0-9a-fA-F]{6}$"
+        },
+        "inviteCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dmId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "read": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "recipientId", "type", "title", "body", "fromUid", "fromName", "fromPhotoURL", "read", "createdAt"]
+    },
+    "NotificationSettings": {
+      "title": "NotificationSettings",
+      "description": "User-configurable notification and mute preferences.",
+      "type": "object",
+      "properties": {
+        "enableServerMessages": { "type": "boolean" },
+        "enableDirectMessages": { "type": "boolean" },
+        "enableFriendRequests": { "type": "boolean" },
+        "enableServerInvites": { "type": "boolean" },
+        "enableBrowserNotifications": { "type": "boolean" },
+        "mutedServerIds": { "type": "array" },
+        "mutedChannelIds": { "type": "array" },
+        "mutedDmIds": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "enableServerMessages",
+        "enableDirectMessages",
+        "enableFriendRequests",
+        "enableServerInvites",
+        "enableBrowserNotifications",
+        "mutedServerIds",
+        "mutedChannelIds",
+        "mutedDmIds",
+        "updatedAt"
+      ]
+    },
+    "ReadState": {
+      "title": "ReadState",
+      "description": "Per-channel or per-DM read counter for computing unread badges.",
+      "type": "object",
+      "properties": {
+        "targetId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastReadCount": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["targetId", "lastReadCount", "updatedAt"]
+    },
     "Server": {
       "title": "Server",
-      "description": "A chat server owned by a user with text channels and members.",
+      "description": "A chat server owned by a user with text/voice channels and members.",
       "type": "object",
       "properties": {
         "id": {
@@ -112,9 +426,38 @@
       },
       "required": ["id", "name", "iconColor", "ownerId", "defaultInviteCode", "createdAt"]
     },
+    "ServerBan": {
+      "title": "ServerBan",
+      "description": "Permanent ban record preventing a user from rejoining the server.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "bannedBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "bannedBy", "createdAt"]
+    },
     "ServerMember": {
       "title": "ServerMember",
-      "description": "A member record inside a server, serving as the authorization source of truth.",
+      "description": "A member record inside a server, serving as the authorization and moderation source of truth.",
       "type": "object",
       "properties": {
         "uid": {
@@ -143,6 +486,12 @@
           "maxLength": 32,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "serverMuted": {
+          "type": "boolean"
+        },
+        "serverDeafened": {
+          "type": "boolean"
+        },
         "joinedAt": {
           "type": "string",
           "format": "date-time"
@@ -152,7 +501,7 @@
     },
     "Channel": {
       "title": "Channel",
-      "description": "A text channel inside a server.",
+      "description": "A text or voice channel inside a server.",
       "type": "object",
       "properties": {
         "id": {
@@ -190,6 +539,29 @@
         "type": {
           "type": "string",
           "enum": ["text", "voice"]
+        },
+        "messageCount": {
+          "type": "number"
+        },
+        "lastMessageAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastMessageSenderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "lastMessageSenderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "lastMessageText": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
         }
       },
       "required": ["id", "serverId", "name", "description", "createdBy", "createdAt"]
@@ -215,15 +587,13 @@
           "minLength": 0,
           "maxLength": 500
         },
-        "isMuted": {
-          "type": "boolean"
-        },
-        "isDeafened": {
-          "type": "boolean"
-        },
-        "isSpeaking": {
-          "type": "boolean"
-        },
+        "isMuted": { "type": "boolean" },
+        "isDeafened": { "type": "boolean" },
+        "isSpeaking": { "type": "boolean" },
+        "isCameraOn": { "type": "boolean" },
+        "isScreenSharing": { "type": "boolean" },
+        "serverMuted": { "type": "boolean" },
+        "serverDeafened": { "type": "boolean" },
         "joinedAt": {
           "type": "string",
           "format": "date-time"
@@ -260,16 +630,9 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "offer": {
-          "type": "object"
-        },
-        "answer": {
-          "type": "object"
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "offer": { "type": "object" },
+        "answer": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "callerId", "calleeId", "callId", "updatedAt"]
     },
@@ -306,13 +669,8 @@
           "minLength": 0,
           "maxLength": 64
         },
-        "sdpMLineIndex": {
-          "type": "number"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "sdpMLineIndex": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "senderId", "callId", "candidate", "sdpMid", "sdpMLineIndex", "createdAt"]
     },
@@ -401,13 +759,8 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "active": {
-          "type": "boolean"
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time"
-        }
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "serverId", "serverName", "serverIconColor", "createdBy", "active", "createdAt"]
     }
@@ -415,23 +768,55 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "User profile readable and writable only by its owner."
+      "description": "Public display profile (no PII); readable by signed-in users by exact ID, writable only by owner."
     },
     "/users/{userId}/memberships/{serverId}": {
       "schema": { "$ref": "#/entities/UserMembership" },
-      "description": "User's joined server index, readable only by the user."
+      "description": "User's joined or soft-kicked server index, readable only by the user."
+    },
+    "/users/{userId}/friends/{friendId}": {
+      "schema": { "$ref": "#/entities/UserFriend" },
+      "description": "User's accepted friends list, readable only by the user."
+    },
+    "/users/{userId}/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/UserNotification" },
+      "description": "Real-time notifications for friend requests, server invites, and direct messages."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/NotificationSettings" },
+      "description": "User notification and mute preferences."
+    },
+    "/users/{userId}/readStates/{targetId}": {
+      "schema": { "$ref": "#/entities/ReadState" },
+      "description": "Per-channel and per-DM read counters for unread badge calculation."
+    },
+    "/friendRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/FriendRequest" },
+      "description": "Pending friend requests readable only by sender or recipient."
+    },
+    "/directMessages/{dmId}": {
+      "schema": { "$ref": "#/entities/DirectMessageThread" },
+      "description": "Private 1-on-1 direct message thread between two friends."
+    },
+    "/directMessages/{dmId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Real-time private messages readable and writable only by the two thread participants."
     },
     "/servers/{serverId}": {
       "schema": { "$ref": "#/entities/Server" },
       "description": "Server metadata readable only by verified server members."
     },
+    "/servers/{serverId}/bans/{bannedUid}": {
+      "schema": { "$ref": "#/entities/ServerBan" },
+      "description": "Permanent ban records managed exclusively by the server owner."
+    },
     "/servers/{serverId}/members/{memberId}": {
       "schema": { "$ref": "#/entities/ServerMember" },
-      "description": "Authoritative server membership records; only members can read, owner can kick."
+      "description": "Authoritative server membership records; owner can moderate mute/deafen, soft-kick, or permanently ban."
     },
     "/servers/{serverId}/channels/{channelId}": {
       "schema": { "$ref": "#/entities/Channel" },
-      "description": "Text channels within a server, readable and creatable only by server members."
+      "description": "Text and voice channels within a server."
     },
     "/servers/{serverId}/channels/{channelId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/Message" },
